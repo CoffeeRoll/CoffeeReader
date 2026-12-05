@@ -1,0 +1,14 @@
+# CoffeeReader's own data: the SQLite database (accounts, shelves, reading progress, metadata edits), cover
+# thumbnails and the keys that keep people signed in. deploy-cluster.sh creates it once and never changes it, on
+# k3s's local-path storage: a folder under /var/lib/rancher/k3s/storage on the server. local-path doesn't enforce
+# the size. Save it with: sudo ./deploy-cluster.sh backup
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: coffeereader-config
+  namespace: coffeereader
+  labels: {app.kubernetes.io/part-of: coffeereader}
+spec:
+  accessModes: [ReadWriteOnce]
+  resources:
+    requests: {storage: "{{CONFIG_STORAGE}}"}

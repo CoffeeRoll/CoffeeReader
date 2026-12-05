@@ -121,6 +121,61 @@ books.example.com {
 
 The health check endpoint is `GET /health`.
 
+### Kubernetes dev cluster (k3s + Traefik over NordVPN Meshnet)
+
+If you run a k3s cluster set up with [DevClusterBuilder](https://github.com/CoffeeRoll/DevClusterBuilder)
+(`devcluster.sh`), deploy there instead of with Docker Compose. On the cluster's server, from a checkout of this
+repository:
+
+```bash
+sudo ./deploy-cluster.sh
+```
+
+That builds the image from this checkout on the server, loads it straight into k3s (no registry needed) and deploys
+the app in its own `coffeereader` namespace at `https://reader.<your devcluster domain>`, using the cluster's wildcard
+certificate and its Meshnet-only access rule. Open it on a Meshnet device and create the administrator account
+straight away: the first account made becomes the administrator.
+
+Where the books live:
+
+- By default they're in a volume in the cluster, and you add them by uploading. The script prints the folder on the
+  server that holds them.
+- To use a folder of ebooks already on the server, pass `--books-dir /path/to/ebooks`. The app then runs as that
+  folder's owner, as `PUID`/`PGID` would with Compose, so uploads are saved there too. Files you copy into it show up
+  by themselves. `--books-volume` switches back.
+
+The database, covers and sign-in keys always live in a volume of their own.
+
+Run it again after pulling new code. Each build gets its own tag: the commit, plus a timestamp for uncommitted
+changes. The app restarts on the new version (it's offline for a few seconds), and older images are removed. Settings
+are kept between runs, so options are only needed to change something:
+
+| Option | What it does |
+| --- | --- |
+| `--host reader.dev.example.com` | Serve the app at another name. It must be directly under the cluster's domain for the wildcard certificate to cover it. |
+| `--books-dir DIR` / `--books-volume` | Read the books from a folder on the server, or keep them in the cluster. |
+| `--max-upload-mb N`, `--scan-interval MIN` | The `Uploads__MaxFileSizeMb` and `LibraryScan__IntervalMinutes` settings. |
+| `--image REF` | Deploy an image from a registry instead of building one. This also works from another machine with `kubectl` access. |
+
+Other commands:
+
+- `status` shows the pod, the image, where the data is and whether the app answers through Traefik.
+- `logs` follows the app's logs.
+- `backup [FILE]` saves the database, covers and sign-in keys to a `.tar.gz`, plus the books when they're in the
+  cluster. The app is stopped while it copies, so the database is consistent; it's offline for a few seconds.
+- `restore FILE` puts a backup back, replacing what's there (it asks first).
+- `manifests` prints what would be applied, from [`deploy/k8s`](deploy/k8s).
+- `uninstall` deletes the app and its volumes, after asking. A `--books-dir` folder is left alone.
+
+To build, the script uses Docker, Podman or Buildah if one is installed. Otherwise it installs Buildah, which needs no
+daemon and doesn't change the server's network settings.
+
+> **Large uploads:** Traefik (3.x, as k3s ships it) cancels any request whose body takes longer than 60 seconds to
+> arrive, so an upload that slow fails with "Bad Gateway". How big a file that is depends on the connection: at
+> 50 Mbit/s, about 350 MB. Copy files that big into the `--books-dir` folder instead, or raise the limit for the whole
+> cluster with Traefik's
+> `--entrypoints.websecure.transport.respondingTimeouts.readTimeout` argument in DevClusterBuilder's Traefik config.
+
 ## Reading controls
 
 | Action | Mouse & keyboard | Touch |
@@ -163,6 +218,7 @@ web/                           React + TypeScript (Vite)
                                search folding
   src/features/settings        Account, people and library administration
 tests/CoffeeReader.Tests       Domain, parser, sanitizer, search and full API flow tests
+deploy-cluster.sh              Deploys to a k3s dev cluster (DevClusterBuilder); manifests in deploy/k8s
 ```
 
 How the main pieces work:

@@ -1,0 +1,14 @@
+# The ebooks, when they live in the cluster (the default; --books-dir uses a folder on the server instead). Uploads
+# are saved here. deploy-cluster.sh creates it once and never changes it, on k3s's local-path storage: a folder
+# under /var/lib/rancher/k3s/storage on the server (deploy-cluster.sh status shows which). local-path doesn't
+# enforce the size.
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: coffeereader-books
+  namespace: coffeereader
+  labels: {app.kubernetes.io/part-of: coffeereader}
+spec:
+  accessModes: [ReadWriteOnce]
+  resources:
+    requests: {storage: "{{BOOKS_STORAGE}}"}
