@@ -1,0 +1,125 @@
+# CoffeeReader (the API and web app in one container), published by Traefik at https://{{HOST}}.
+# Applied by deploy-cluster.sh. Settings come from the ConfigMap coffeereader-settings (environment variables, as in
+# docker-compose.yml), which the script writes.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: coffeereader
+  namespace: coffeereader
+  labels: {app.kubernetes.io/name: coffeereader, app.kubernetes.io/part-of: coffeereader}
+spec:
+  replicas: 1
+  revisionHistoryLimit: 3
+  # One copy at a time: the SQLite database and the library's change watcher can't be shared between two. An update
+  # stops the old pod before starting the new one (a few seconds offline), and the new one applies any migrations.
+  strategy: {type: Recreate}
+  selector:
+    matchLabels: {app.kubernetes.io/name: coffeereader}
+  template:
+    metadata:
+      labels: {app.kubernetes.io/name: coffeereader, app.kubernetes.io/part-of: coffeereader}
+      annotations:
+        coffeereader/config-hash: "{{CONFIG_HASH}}"   # changes when the settings do, restarting the app
+    spec:
+      automountServiceAccountToken: false
+      # The server: where deploy-cluster.sh loaded the image, and where the books folder and the volumes are.
+      nodeSelector:
+        node-role.kubernetes.io/control-plane: "true"
+      securityContext:
+        # The owner of the books folder (--books-dir), like PUID/PGID in docker-compose.yml, or else the image's
+        # own "app" user (1654).
+        runAsNonRoot: true
+        runAsUser: {{RUN_UID}}
+        runAsGroup: {{RUN_GID}}
+        seccompProfile: {type: RuntimeDefault}
+      initContainers:
+        # Hands /config to the user above. It only changes anything when that user changed (a different books
+        # folder owner, or a restored backup), so the database stays writable. It may only change owners.
+        - name: config-owner
+          image: "{{IMAGE}}"
+          imagePullPolicy: {{PULL_POLICY}}
+          command:
+            - sh
+            - -c
+            - find /config \( ! -user "$0" -o ! -group "$1" \) -exec chown -h "$0:$1" {} +
+            - "{{RUN_UID}}"
+            - "{{RUN_GID}}"
+          securityContext:
+            runAsUser: 0
+            runAsGroup: 0
+            runAsNonRoot: false
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: [ALL], add: [CHOWN, DAC_READ_SEARCH]}
+          resources:
+            requests: {cpu: 10m, memory: 16Mi}
+            limits: {memory: 64Mi}
+          volumeMounts:
+            - {name: config, mountPath: /config}
+      containers:
+        - name: app
+          image: "{{IMAGE}}"
+          imagePullPolicy: {{PULL_POLICY}}
+          envFrom:
+            - configMapRef: {name: coffeereader-settings}
+          ports:
+            - {name: http, containerPort: 8080}
+          # The first start creates the database; /health answers once it's open.
+          startupProbe:
+            httpGet: {path: /health, port: http}
+            periodSeconds: 5
+            failureThreshold: 60
+          readinessProbe:
+            httpGet: {path: /health, port: http}
+            periodSeconds: 10
+          # Restart only if the process stops answering at all.
+          livenessProbe:
+            tcpSocket: {port: http}
+            periodSeconds: 20
+            failureThreshold: 3
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: [ALL]}
+          resources:
+            requests: {cpu: 100m, memory: 192Mi}
+            # Reading large PDFs and MOBIs for covers and search can take a few hundred MB for a moment.
+            limits: {memory: 2Gi}
+          volumeMounts:
+            - {name: config, mountPath: /config}
+            - {name: books, mountPath: /books}
+            - {name: tmp, mountPath: /tmp}
+      volumes:
+        - name: config
+          persistentVolumeClaim: {claimName: coffeereader-config}
+        - name: books
+          {{BOOKS_VOLUME}}
+        # Uploads are received here before being saved to the library, so it fits the largest upload.
+        - name: tmp
+          emptyDir: {sizeLimit: "{{TMP_SIZE}}"}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: coffeereader
+  namespace: coffeereader
+  labels: {app.kubernetes.io/name: coffeereader, app.kubernetes.io/part-of: coffeereader}
+spec:
+  selector: {app.kubernetes.io/name: coffeereader}
+  ports:
+    - {name: http, port: 80, targetPort: http}
+---
+# Traefik's websecure entry point already supplies the wildcard certificate and the Meshnet-only rule.
+apiVersion: traefik.io/v1alpha1
+kind: IngressRoute
+metadata:
+  name: coffeereader
+  namespace: coffeereader
+spec:
+  entryPoints: [websecure]
+  routes:
+    - match: Host(`{{HOST}}`)
+      kind: Rule
+      services:
+        - name: coffeereader
+          port: 80

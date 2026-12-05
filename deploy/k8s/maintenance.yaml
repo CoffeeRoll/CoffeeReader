@@ -1,0 +1,40 @@
+# A short-lived pod with CoffeeReader's volumes, for deploy-cluster.sh backup and restore. The script stops the app
+# first, so the database isn't written to while it's copied, then deletes this pod and starts the app again.
+# It runs the app's own image (which has tar) as the app's user.
+apiVersion: v1
+kind: Pod
+metadata:
+  name: coffeereader-maintenance
+  namespace: coffeereader
+  labels: {app.kubernetes.io/name: coffeereader-maintenance, app.kubernetes.io/part-of: coffeereader}
+spec:
+  restartPolicy: Never
+  automountServiceAccountToken: false
+  terminationGracePeriodSeconds: 1
+  nodeSelector:
+    node-role.kubernetes.io/control-plane: "true"
+  securityContext:
+    runAsNonRoot: true
+    runAsUser: {{RUN_UID}}
+    runAsGroup: {{RUN_GID}}
+    seccompProfile: {type: RuntimeDefault}
+  containers:
+    - name: maintenance
+      image: "{{IMAGE}}"
+      imagePullPolicy: {{PULL_POLICY}}
+      command: [sleep, "3600"]
+      securityContext:
+        allowPrivilegeEscalation: false
+        readOnlyRootFilesystem: true
+        capabilities: {drop: [ALL]}
+      resources:
+        requests: {cpu: 10m, memory: 32Mi}
+        limits: {memory: 256Mi}
+      volumeMounts:
+        - {name: config, mountPath: /config}
+        - {name: books, mountPath: /books}
+  volumes:
+    - name: config
+      persistentVolumeClaim: {claimName: coffeereader-config}
+    - name: books
+      {{BOOKS_VOLUME}}
